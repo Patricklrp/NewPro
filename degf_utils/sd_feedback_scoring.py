@@ -7,11 +7,11 @@ from diffusers import StableDiffusionPipeline
 from PIL import Image
 
 
-DEFAULT_SD15_PATH = "/home/ciram25-liurp/models/stable-diffusion-v1-5"
+DEFAULT_SD_PATH = "/home/ciram25-liurp/models/stable-diffusion-2-1-base"
 
 
 def load_sd_pipeline_for_feedback(
-    model_path: str = DEFAULT_SD15_PATH,
+    model_path: str = DEFAULT_SD_PATH,
     device: Optional[str] = None,
     torch_dtype: torch.dtype = torch.float16,
 ) -> StableDiffusionPipeline:
@@ -120,6 +120,7 @@ def score_prompts_with_sd_context(
     context: Dict[str, Any],
     candidate_prompts: Sequence[str],
     unet_batch_size: int = 0,
+    guidance_scale: float = 1.0,
 ) -> List[Dict[str, Any]]:
     """Score prompts using precomputed context from prepare_sd_feedback_context."""
     if len(candidate_prompts) == 0:
@@ -139,20 +140,31 @@ def score_prompts_with_sd_context(
         end = min(start + unet_batch_size, k)
         prompt_chunk = candidate_prompts[start:end]
 
-        prompt_embeds = _encode_prompts(pipe, prompt_chunk, device=device)
-
         bsz = end - start
         zt_batch = zt.repeat(bsz, 1, 1, 1)
         noise_batch = epsilon.repeat(bsz, 1, 1, 1)
         timestep_batch = timestep.repeat(bsz)
 
+        prompt_embeds = _encode_prompts(pipe, prompt_chunk, device=device)
         with torch.no_grad():
-            pred_noise = pipe.unet(
+            text_pred_noise = pipe.unet(
                 zt_batch,
                 timestep_batch,
                 encoder_hidden_states=prompt_embeds,
                 return_dict=True,
             ).sample
+
+            if guidance_scale > 1.0:
+                uncond_embeds = _encode_prompts(pipe, [""] * bsz, device=device)
+                uncond_pred_noise = pipe.unet(
+                    zt_batch,
+                    timestep_batch,
+                    encoder_hidden_states=uncond_embeds,
+                    return_dict=True,
+                ).sample
+                pred_noise = uncond_pred_noise + float(guidance_scale) * (text_pred_noise - uncond_pred_noise)
+            else:
+                pred_noise = text_pred_noise
 
         mse = ((pred_noise - noise_batch) ** 2).flatten(1).mean(dim=1)
         score = -mse
@@ -170,6 +182,58 @@ def score_prompts_with_sd_context(
     return results
 
 
+def score_prompts_with_sd_contexts(
+    pipe: StableDiffusionPipeline,
+    contexts: Sequence[Dict[str, Any]],
+    candidate_prompts: Sequence[str],
+    unet_batch_size: int = 0,
+    guidance_scale: float = 1.0,
+) -> List[Dict[str, Any]]:
+    """Score prompts by averaging MSE across multiple noised latent contexts."""
+    if len(candidate_prompts) == 0:
+        return []
+    if len(contexts) == 0:
+        return []
+    if len(contexts) == 1:
+        return score_prompts_with_sd_context(
+            pipe=pipe,
+            context=contexts[0],
+            candidate_prompts=candidate_prompts,
+            unet_batch_size=unet_batch_size,
+            guidance_scale=guidance_scale,
+        )
+
+    mse_by_prompt: Dict[str, List[float]] = {prompt: [] for prompt in candidate_prompts}
+    for context in contexts:
+        rows = score_prompts_with_sd_context(
+            pipe=pipe,
+            context=context,
+            candidate_prompts=candidate_prompts,
+            unet_batch_size=unet_batch_size,
+            guidance_scale=guidance_scale,
+        )
+        for row in rows:
+            mse_by_prompt[row["prompt"]].append(float(row["mse"]))
+
+    results: List[Dict[str, Any]] = []
+    for prompt in candidate_prompts:
+        mses = mse_by_prompt.get(prompt, [])
+        if not mses:
+            continue
+        mse = float(sum(mses) / len(mses))
+        results.append(
+            {
+                "prompt": prompt,
+                "mse": mse,
+                "score": -mse,
+                "mse_steps": mses,
+            }
+        )
+
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return results
+
+
 def score_prompts_via_single_step_diffusion_loss(
     pipe: StableDiffusionPipeline,
     image: Image.Image,
@@ -177,6 +241,7 @@ def score_prompts_via_single_step_diffusion_loss(
     noise_timestep: int = 500,
     seed: Optional[int] = None,
     unet_batch_size: int = 0,
+    guidance_scale: float = 1.0,
 ) -> List[Dict[str, Any]]:
     """Stage-3/4 path-A implementation.
 
@@ -202,6 +267,7 @@ def score_prompts_via_single_step_diffusion_loss(
         context=context,
         candidate_prompts=candidate_prompts,
         unet_batch_size=unet_batch_size,
+        guidance_scale=guidance_scale,
     )
 
 

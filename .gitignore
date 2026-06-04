@@ -33,3 +33,11 @@ chair_results/**/*.json
 chair_results/**/*.jsonl
 output/**/*.json
 output/**/*.jsonl
+
+# Local experiment artifacts
+*.pkl
+*.tar.gz
+*.png
+.codex
+analysis/
+plots/

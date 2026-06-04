@@ -3,7 +3,7 @@
 seed=42 # 12 # 42
 
 # llava | instructblip
-model="instructblip"
+model="${MODEL:-llava}"
 model_root="/home/ciram25-liurp/models"
 data_root="/home/ciram25-liurp/dataset"
 
@@ -40,6 +40,15 @@ auto_eval_chair=True
 degf_alpha_pos=3.0
 degf_alpha_neg=1.0
 degf_beta=0.1
+degf_risk_threshold="${DEGF_RISK_THRESHOLD:-0.1}"
+degf_risk_metric="${DEGF_RISK_METRIC:-clip}"
+degf_enable_sd_logit_intervention=True
+degf_sd_topk=4
+degf_sd_lambda="${DEGF_SD_LAMBDA:-1.0}"
+degf_sd_timestep="${DEGF_SD_TIMESTEP:-500}"
+degf_sd_timesteps="${DEGF_SD_TIMESTEPS:-}"
+degf_sd_unet_batch_size="${DEGF_SD_UNET_BATCH_SIZE:-0}"
+degf_sd_seed="${DEGF_SD_SEED:-1234}"
 
 # Qwen expert comparison switch: True | False
 # Can be overridden at runtime, e.g. ENABLE_QWEN_EXPERT_COMPARE=False bash eval_bench/scripts/chair_eval.sh
@@ -110,6 +119,15 @@ ${TORCHRUN_CMD} --nnodes=1 --nproc_per_node=1 --master_port ${master_port} eval_
 --degf_alpha_pos ${degf_alpha_pos} \
 --degf_alpha_neg ${degf_alpha_neg} \
 --degf_beta ${degf_beta} \
+--degf_risk_threshold ${degf_risk_threshold} \
+--degf_risk_metric ${degf_risk_metric} \
+--degf_enable_sd_logit_intervention ${degf_enable_sd_logit_intervention} \
+--degf_sd_topk ${degf_sd_topk} \
+--degf_sd_lambda ${degf_sd_lambda} \
+--degf_sd_timestep ${degf_sd_timestep} \
+--degf_sd_timesteps "${degf_sd_timesteps}" \
+--degf_sd_unet_batch_size ${degf_sd_unet_batch_size} \
+--degf_sd_seed ${degf_sd_seed} \
 --num_eval_samples ${num_eval_samples} \
 --max_new_tokens ${max_new_tokens} \
 --experiment_index ${experiment_index} \
