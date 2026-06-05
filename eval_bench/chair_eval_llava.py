@@ -151,7 +151,7 @@ OPEN_VOCAB_BOUNDARY_WORDS = {
     "eating", "plays", "playing", "looks", "looking", "walks", "walking", "runs", "running",
     "flies", "flying", "lies", "lying", "rests", "resting", "parked", "positioned", "placed",
     "shown", "seen", "visible", "displayed", "surrounded", "lining", "performing", "features",
-    "featuring",
+    "featuring", "depicts", "depicting", "showcases", "showing", "against", "can",
 }
 
 OPEN_VOCAB_DROP_WORDS = {
@@ -159,7 +159,8 @@ OPEN_VOCAB_DROP_WORDS = {
     "six", "seven", "eight", "nine", "ten", "some", "several", "many", "multiple", "few",
     "couple", "pair", "group", "there", "main", "image", "photo", "picture", "scene",
     "object", "objects", "visible", "he", "she", "it", "him", "her", "they", "them", "his",
-    "hers", "their", "its",
+    "hers", "their", "its", "to", "next", "and",
+    "other",
 }
 
 OPEN_VOCAB_LEADING_MODIFIERS = {
@@ -167,6 +168,9 @@ OPEN_VOCAB_LEADING_MODIFIERS = {
     "red", "blue", "green", "yellow", "black", "white", "brown", "gray", "grey", "orange",
     "purple", "pink", "silver", "gold", "colorful", "dark", "light", "wooden", "metal",
     "plastic", "clear", "round", "square", "rectangular", "open", "closed", "lush", "sharp",
+    "creamy", "fake", "generated", "computer-generated", "sunny", "fast", "thick",
+    "curvy", "consistent", "deliberate", "solely", "bright", "close", "closer",
+    "delicious", "deliciou", "generous", "generou", "significant", "various", "wet",
 }
 
 OPEN_VOCAB_NON_OBJECT_HEADS = {
@@ -175,14 +179,64 @@ OPEN_VOCAB_NON_OBJECT_HEADS = {
     "view",
 }
 
+NATURAL_CLAIM_RELATION_WORDS = {
+    "appears", "appear", "located", "positioned", "placed", "shown", "seen", "visible",
+    "display", "displays", "displayed", "surrounded", "is", "are", "was", "were", "near", "nearby", "beside", "behind", "front", "inside", "outside",
+    "between", "among", "along", "throughout", "within", "around", "across", "under", "with",
+    "over", "above", "below", "resembles", "resemble", "made", "filled", "covered",
+    "scattered", "found", "generated", "attached", "standing", "sitting", "walking", "running", "holding",
+    "wearing", "looking", "observing", "interacting", "exploring", "seeking", "flying", "soaring",
+    "jumping", "brushing", "riding", "tucked", "depict", "depicts", "depicting", "localize", "localized",
+}
+
+NATURAL_CLAIM_TRAILING_WORDS = {
+    "up", "out", "in", "on", "off", "filled", "made", "covered", "scattered", "found",
+    "located", "positioned", "placed", "shown", "seen", "visible", "displayed",
+}
+
+NATURAL_CLAIM_NON_ENTITY_HEADS = OPEN_VOCAB_NON_OBJECT_HEADS | {
+    "ability", "accent", "action", "activity", "addition", "amount", "arrangement", "attention", "attribute",
+    "color", "count", "curiosity", "direction", "distance", "emotion", "event",
+    "expression", "grace", "height", "middle", "modifier",
+    "common", "commitment", "description", "entity", "enthusiast", "intersection", "leave",
+    "location", "motion", "name", "noun", "number", "outdoor", "phrase", "pitch", "point", "pose", "position",
+    "quality", "region", "relation", "room", "service", "setting", "side", "siz", "size",
+    "style", "surface", "top", "bottom", "left", "right", "prowess", "competition",
+    "atmosphere", "entertainment", "scenery", "wind",
+    "surrounding", "surroundings",
+}
+
+NATURAL_CLAIM_GENERIC_FRAGMENTS = {
+    "part", "patch", "piece", "section", "portion", "shape", "item", "thing", "stuff",
+    "cut", "half",
+}
+
+NATURAL_CLAIM_SCENE_HEADS = {
+    "beach", "field", "ground", "lake", "ocean", "park", "road", "sidewalk", "sky",
+    "street", "water", "zoo",
+}
+
+NATURAL_CLAIM_PART_HEADS = {
+    "arm", "back", "eye", "finger", "hand", "head", "leg", "mouth", "tail", "tooth",
+}
+
+NATURAL_CLAIM_ING_NOUNS = {
+    "building", "clothing", "flooring", "bedding", "ring", "earring",
+}
+
+NATURAL_CLAIM_ORDINAL_TOKENS = {"st", "nd", "rd", "th"}
 
 def singularize_open_vocab_word(word):
     word = str(word or "").strip("-").lower()
+    if word == "leaves":
+        return "leaf"
     if len(word) <= 3 or word in {"men", "women", "children", "people"}:
         return word
     if word.endswith("ies") and len(word) > 4:
         return word[:-3] + "y"
-    if word.endswith(("ses", "xes", "zes", "ches", "shes")) and len(word) > 4:
+    if word.endswith("zes") and len(word) > 4:
+        return word[:-1]
+    if word.endswith(("ses", "xes", "ches", "shes")) and len(word) > 4:
         return word[:-2]
     if word.endswith("s") and not word.endswith("ss"):
         return word[:-1]
@@ -196,10 +250,64 @@ def normalize_open_vocab_mention(tokens):
         words.pop(0)
     if len(words) > 3:
         words = words[-3:]
+    while len(words) > 1 and words[0] in OPEN_VOCAB_LEADING_MODIFIERS:
+        words.pop(0)
     if not words or words[-1] in OPEN_VOCAB_NON_OBJECT_HEADS:
         return ""
     words[-1] = singularize_open_vocab_word(words[-1])
     return " ".join(words)
+
+
+def tokenize_claim_phrase(text):
+    return re.findall(r"[a-z]+", str(text or "").lower())
+
+
+def normalize_natural_object_claim(text):
+    words = [
+        word for word in tokenize_claim_phrase(text)
+        if word not in OPEN_VOCAB_DROP_WORDS and word not in NATURAL_CLAIM_ORDINAL_TOKENS
+    ]
+    if not words:
+        return ""
+    if any(word in {"generated", "rendered"} for word in words):
+        return ""
+
+    # If the model emits a short clause, keep only the noun phrase before the
+    # first predicate/relation marker instead of turning the clause into a claim.
+    for idx, word in enumerate(words):
+        if word in NATURAL_CLAIM_RELATION_WORDS:
+            words = words[:idx]
+            break
+    while words and words[-1] in NATURAL_CLAIM_TRAILING_WORDS:
+        words.pop()
+    if not words:
+        return ""
+
+    claim = normalize_open_vocab_mention(words)
+    if not claim:
+        return ""
+    claim_words = claim.split()
+    head = claim_words[-1]
+    if len(claim_words) > 4:
+        return ""
+    if (
+        head in NATURAL_CLAIM_NON_ENTITY_HEADS
+        or head in NATURAL_CLAIM_SCENE_HEADS
+        or head in NATURAL_CLAIM_PART_HEADS
+        or head in NATURAL_CLAIM_GENERIC_FRAGMENTS
+        or head in OPEN_VOCAB_LEADING_MODIFIERS
+    ):
+        return ""
+    if len(claim_words) == 1:
+        if head.endswith("ing") and head not in NATURAL_CLAIM_ING_NOUNS:
+            return ""
+        if head.endswith("ed"):
+            return ""
+        if head.endswith(("ly", "ous", "ive", "able", "ible", "al", "ic", "ary", "ory", "less", "ful")):
+            return ""
+    if any(word in NATURAL_CLAIM_RELATION_WORDS for word in claim_words):
+        return ""
+    return claim
 
 
 def extract_open_vocab_object_mentions(text, max_objects=12):
@@ -246,6 +354,191 @@ def extract_claim_object_words(text, coco_only=False, max_objects=12):
         if len(found) >= max_objects:
             break
     return found
+
+
+def extract_natural_claim_object_words(text, max_objects=12):
+    if max_objects <= 0:
+        return []
+    found = []
+    seen = set()
+    raw_mentions = extract_open_vocab_object_mentions(text, max_objects=max_objects * 3)
+    for mention in raw_mentions:
+        claim = normalize_natural_object_claim(mention)
+        if not claim or claim in seen:
+            continue
+        found.append(claim)
+        seen.add(claim)
+        if len(found) >= max_objects:
+            break
+    return found
+
+
+def parse_json_object_claims(text, max_objects=12, natural_filter=False):
+    raw = str(text or "").strip()
+    candidates = []
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        match = re.search(r"\[[\s\S]*?\]", raw)
+        if not match:
+            parsed = None
+        else:
+            try:
+                parsed = json.loads(match.group(0))
+            except Exception:
+                parsed = None
+    if isinstance(parsed, list):
+        candidates = parsed
+    elif isinstance(parsed, dict):
+        for key in ("claims", "objects", "object_claims"):
+            if isinstance(parsed.get(key), list):
+                candidates = parsed[key]
+                break
+    if not candidates:
+        # Some models emit a valid-looking JSON array but stop before the
+        # closing bracket. Recover quoted strings instead of falling back to
+        # the noisier regex chunker.
+        if natural_filter:
+            candidates = re.findall(r'"[^"\n]{1,80}"\s*:\s*"([^"\n]{2,120})"', raw)
+        else:
+            key_pattern = (
+                r'"(?:claim|object|object_claim|object claim|object commitment|'
+                r'commitment|entity|name)"\s*:\s*"([^"\n]{2,80})"'
+            )
+            candidates = re.findall(key_pattern, raw, flags=re.IGNORECASE)
+        if not candidates:
+            candidates = re.findall(r'"([^"\n]{2,80})"', raw)
+    if not candidates:
+        match = re.search(r"\[([^\[\]\n]{2,500})\]", raw)
+        if match:
+            unquoted = []
+            for item in match.group(1).split(","):
+                item = item.strip().strip("'\"")
+                if re.search(r"[A-Za-z]", item):
+                    unquoted.append(item)
+            candidates = unquoted
+    found = []
+    seen = set()
+    for item in candidates:
+        if isinstance(item, dict):
+            item_text = ""
+            for key in (
+                "claim", "object", "object_claim", "object claim", "object commitment",
+                "commitment", "entity", "name",
+            ):
+                value = item.get(key)
+                if isinstance(value, str) and value.strip():
+                    item_text = value
+                    break
+            if not item_text:
+                for value in item.values():
+                    if isinstance(value, str) and value.strip():
+                        item_text = value
+                        break
+        elif isinstance(item, str):
+            item_text = item
+        else:
+            continue
+        if natural_filter:
+            claim = normalize_natural_object_claim(item_text)
+        else:
+            tokens = re.findall(r"[A-Za-z][A-Za-z-]+", item_text.lower())
+            claim = normalize_open_vocab_mention(tokens)
+        if not claim or claim in seen:
+            continue
+        found.append(claim)
+        seen.add(claim)
+        if len(found) >= max_objects:
+            break
+    return found
+
+
+def build_claim_extraction_prompt(caption, mode="prompt"):
+    if str(mode or "").lower() == "natural":
+        return (
+            "Extract image-verifiable object commitments from the caption.\n\n"
+            "Definition:\n"
+            "- An object commitment is a short noun phrase naming a concrete, visible physical entity "
+            "with its own visual boundary in the image.\n\n"
+            "Rules:\n"
+            "1. Keep only entity names, not actions, poses, attributes, materials, colors, counts, "
+            "relations, emotions, style, broad scene labels, or spatial regions.\n"
+            "2. If a phrase is a clause or description, reduce it to the shortest entity noun phrase "
+            "only when a concrete entity remains.\n"
+            "3. Prefer the common object name over a modified description; keep a modifier only when "
+            "it is needed to identify the entity.\n"
+            "4. Do not use any external category list. Use the caption wording and open vocabulary.\n"
+            "5. Return values only: at most 12 claims as one compact JSON array of strings, with no explanation, keys, or rule words. "
+            "If there are no object commitments, return [].\n\n"
+            "Caption:\n"
+            + str(caption).strip()
+        )
+    return (
+        "Extract concrete visible physical object claims from the caption.\n\n"
+        "Rules:\n"
+        "1. Keep only nouns or short noun phrases that name concrete physical entities visible in the image.\n"
+        "2. Prefer whole object/entity names over attributes, actions, relations, scene labels, events, or object parts.\n"
+        "3. Normalize each claim to the shortest common noun phrase; remove adjectives unless needed to identify the entity.\n"
+        "4. Return at most 12 claims as one compact JSON array of strings, with no explanation. If there are no object claims, return [].\n\n"
+        "Caption:\n"
+        + str(caption).strip()
+    )
+
+
+def generate_prompt_filtered_claims(model, tokenizer, image, caption, args, mode="prompt"):
+    conv_extract = Conversation(
+        system="A chat between a curious human and an artificial intelligence assistant. "
+               "The assistant gives helpful, detailed, and polite answers to the human's questions.",
+        roles=("USER", "ASSISTANT"),
+        version="v1",
+        messages=[],
+        offset=0,
+        sep_style=SeparatorStyle.TWO,
+        sep=" ",
+        sep2="</s>",
+    )
+    extract_q = DEFAULT_IMAGE_TOKEN + "\n" + build_claim_extraction_prompt(caption, mode=mode)
+    conv_extract.append_message(conv_extract.roles[0], extract_q)
+    conv_extract.append_message(conv_extract.roles[1], None)
+    extract_prompt = conv_extract.get_prompt()
+    extract_input_ids = tokenizer_image_token(
+        extract_prompt, tokenizer, IMAGE_TOKEN_INDEX, return_tensors='pt'
+    ).unsqueeze(0).cuda()
+    extract_stop = conv_extract.sep if conv_extract.sep_style != SeparatorStyle.TWO else conv_extract.sep2
+    model._degf_runtime_context = {}
+    with torch.inference_mode():
+        with torch.no_grad():
+            extract_output_ids, _ = model.generate(
+                extract_input_ids,
+                images=image.unsqueeze(0).half().cuda(),
+                images_pos=None,
+                images_neg=None,
+                do_sample=False,
+                temperature=args.temperature,
+                top_p=args.top_p,
+                top_k=args.top_k,
+                max_new_tokens=args.degf_claim_extract_max_tokens,
+                output_attentions=False,
+                use_cache=True,
+                use_ritual=False,
+                use_vcd=False,
+                use_m3id=False,
+                use_diffusion=False,
+                degf_alpha_pos=args.degf_alpha_pos,
+                degf_alpha_neg=args.degf_alpha_neg,
+                degf_beta=args.degf_beta,
+            )
+    extract_input_len = extract_input_ids.shape[1]
+    extract_text = tokenizer.batch_decode(
+        extract_output_ids[:, extract_input_len:], skip_special_tokens=True
+    )[0].strip()
+    if extract_text.endswith(extract_stop):
+        extract_text = extract_text[:-len(extract_stop)].strip()
+    return parse_json_object_claims(
+        extract_text,
+        max_objects=args.degf_claim_verify_max_objects,
+        natural_filter=str(mode or "").lower() == "natural",
+    ), extract_text
 
 
 def find_subsequence_start(words, phrase_words):
@@ -305,6 +598,245 @@ def parse_claim_verification(text, candidates):
             elif re.search(r"\byes\b", window):
                 verdicts[candidate] = True
     return verdicts
+
+
+def parse_yes_no_probe_answer(text):
+    line = str(text or "").strip().splitlines()[0] if str(text or "").strip() else ""
+    words = re.findall(r"[A-Za-z']+", line)
+    if any(word.lower() in {"no", "not"} or word.lower().endswith("n't") for word in words):
+        return False
+    if any(word.lower() == "yes" for word in words):
+        return True
+    return None
+
+
+YES_NO_EVIDENCE_BIAS_MODES = {
+    "clip",
+    "clip_object",
+    "object_clip",
+    "clip_margin",
+    "clip_margin_gate",
+    "clip_linear",
+    "clip_linear_margin",
+    "clip_linear_margin_gate",
+    "clip_linear_signed_margin_gate",
+    "directional_clip_linear",
+    "ledger_supported_clip_linear",
+    "object_commitment_controller",
+    "precision_balanced_object_commitment",
+    "evidence_object_commitment_controller",
+    "overtrust_object_commitment_controller",
+    "soft_overtrust_object_commitment_controller",
+    "active_soft_overtrust_object_commitment_controller",
+    "prior_guarded_soft_overtrust_object_commitment_controller",
+    "boundary_rescue_soft_overtrust_object_commitment_controller",
+    "detector_calibrated_soft_overtrust_object_commitment_controller",
+    "detector_knockoff_calibrated_soft_overtrust_object_commitment_controller",
+    "detector_gated_knockoff_calibrated_soft_overtrust_object_commitment_controller",
+    "knockoff_soft_overtrust_object_commitment_controller",
+    "visual_object_ledger",
+    "object_acceptance_ledger",
+    "evidence_competition_ledger",
+    "object_evidence_ledger",
+    "self_object_ledger_visual_rescue",
+    "active_self_object_ledger",
+    "ledger_active_rescue",
+}
+
+
+YES_NO_DETECTOR_BIAS_MODES = {
+    "detector_calibrated_soft_overtrust_object_commitment_controller",
+    "detector_knockoff_calibrated_soft_overtrust_object_commitment_controller",
+    "detector_gated_knockoff_calibrated_soft_overtrust_object_commitment_controller",
+}
+
+
+YES_NO_KNOCKOFF_BIAS_MODES = {
+    "knockoff_soft_overtrust_object_commitment_controller",
+    "detector_knockoff_calibrated_soft_overtrust_object_commitment_controller",
+    "detector_gated_knockoff_calibrated_soft_overtrust_object_commitment_controller",
+}
+
+
+def run_pope_style_object_probe(
+    model,
+    tokenizer,
+    image,
+    raw_image,
+    object_phrase,
+    args,
+    degf_clip_bundle=None,
+    owlvit_bundle=None,
+    self_object_ledger_words=None,
+    self_object_ledger_text="",
+    sd_feedback_pipe=None,
+):
+    question = args.degf_claim_probe_question_template.format(object=object_phrase)
+    conv_probe = Conversation(
+        system="A chat between a curious human and an artificial intelligence assistant. "
+               "The assistant gives helpful, detailed, and polite answers to the human's questions.",
+        roles=("USER", "ASSISTANT"),
+        version="v1",
+        messages=[],
+        offset=0,
+        sep_style=SeparatorStyle.TWO,
+        sep=" ",
+        sep2="</s>",
+    )
+    conv_probe.append_message(conv_probe.roles[0], DEFAULT_IMAGE_TOKEN + "\n" + question)
+    conv_probe.append_message(conv_probe.roles[1], None)
+    probe_prompt = conv_probe.get_prompt()
+    probe_input_ids = tokenizer_image_token(
+        probe_prompt, tokenizer, IMAGE_TOKEN_INDEX, return_tensors='pt'
+    ).unsqueeze(0).cuda()
+    probe_stop = conv_probe.sep if conv_probe.sep_style != SeparatorStyle.TWO else conv_probe.sep2
+    stop_token_ids = tokenizer.encode(probe_stop, add_special_tokens=False)
+
+    mode = str(args.degf_yes_no_bias_mode or "constant").lower()
+    yes_no_knockoff_margin = None
+    yes_no_knockoff_claim_risk = None
+    yes_no_knockoff_best_risk = None
+    yes_no_detector_score = None
+    if mode in YES_NO_KNOCKOFF_BIAS_MODES and degf_clip_bundle is not None and raw_image is not None:
+        canonical_phrase = canonicalize_chair_object(object_phrase)
+        if canonical_phrase and canonical_phrase != "person":
+            knockoff_features = build_clip_claim_features(
+                degf_clip_bundle,
+                raw_image,
+                local=args.degf_claim_clip_veto_local,
+                grid=args.degf_clip_local_grid,
+                include_center=args.degf_clip_local_include_center,
+            )
+            knockoff_margins = compute_claim_knockoff_margins(
+                degf_clip_bundle,
+                knockoff_features,
+                [canonical_phrase],
+                args.degf_clip_prompt_template,
+                max_knockoffs=args.degf_claim_knockoff_max,
+            )
+            margin_info = knockoff_margins.get(canonical_phrase)
+            if margin_info:
+                yes_no_knockoff_margin = float(margin_info["margin"])
+                yes_no_knockoff_claim_risk = float(margin_info["claim_risk"])
+                yes_no_knockoff_best_risk = float(margin_info["best_knockoff_risk"])
+    if mode in YES_NO_DETECTOR_BIAS_MODES and owlvit_bundle is not None and raw_image is not None:
+        yes_no_detector_score = score_owlvit_object(owlvit_bundle, raw_image, object_phrase)
+
+    model._degf_runtime_context = {
+        "degf_risk_threshold": args.degf_risk_threshold,
+        "degf_risk_metric": args.degf_risk_metric,
+        "degf_clip_bundle": degf_clip_bundle,
+        "degf_clip_model_path": args.degf_clip_model_path,
+        "degf_clip_prompt_template": args.degf_clip_prompt_template,
+        "degf_clip_device": args.degf_clip_device,
+        "degf_clip_local_verify": args.degf_clip_local_verify,
+        "degf_clip_local_grid": args.degf_clip_local_grid,
+        "degf_clip_local_include_center": args.degf_clip_local_include_center,
+        "degf_enable_np_cache": args.degf_enable_np_cache,
+        "degf_np_cache_size": args.degf_np_cache_size,
+        "degf_debug_np_cache": args.degf_debug_np_cache,
+        "degf_tokenizer": tokenizer,
+        "degf_stop_token_ids": stop_token_ids[:1],
+        "degf_enable_sd_logit_intervention": False,
+        "degf_enable_noun_logit_penalty": False,
+        "degf_noun_penalty_delta": args.degf_noun_penalty_delta,
+        "degf_noun_penalty_topk": args.degf_noun_penalty_topk,
+        "degf_noun_penalty_roles": args.degf_noun_penalty_roles,
+        "degf_noun_penalty_schedule": args.degf_noun_penalty_schedule,
+        "degf_noun_penalty_schedule_steps": args.degf_noun_penalty_schedule_steps,
+        "degf_noun_penalty_hold_steps": args.degf_noun_penalty_hold_steps,
+        "degf_noun_penalty_decay_tau": args.degf_noun_penalty_decay_tau,
+        "degf_noun_penalty_progressive_start": args.degf_noun_penalty_progressive_start,
+        "degf_noun_penalty_progressive_temp": args.degf_noun_penalty_progressive_temp,
+        "degf_noun_penalty_progressive_min_scale": args.degf_noun_penalty_progressive_min_scale,
+        "degf_noun_penalty_progressive_max_scale": args.degf_noun_penalty_progressive_max_scale,
+        "degf_noun_penalty_progressive_object_scale": args.degf_noun_penalty_progressive_object_scale,
+        "degf_noun_penalty_dynamic_mode": args.degf_noun_penalty_dynamic_mode,
+        "degf_noun_penalty_gamma": args.degf_noun_penalty_gamma,
+        "degf_noun_penalty_base_mse": args.degf_noun_penalty_base_mse,
+        "degf_noun_penalty_margin_tau": args.degf_noun_penalty_margin_tau,
+        "degf_noun_penalty_margin_temp": args.degf_noun_penalty_margin_temp,
+        "degf_noun_penalty_clip_threshold": args.degf_noun_penalty_clip_threshold,
+        "degf_noun_penalty_clip_temp": args.degf_noun_penalty_clip_temp,
+        "degf_noun_penalty_clip_scale": args.degf_noun_penalty_clip_scale,
+        "degf_noun_penalty_prior_words": args.degf_noun_penalty_prior_words,
+        "degf_noun_penalty_prior_extra_delta": args.degf_noun_penalty_prior_extra_delta,
+        "degf_noun_penalty_prior_start_after": args.degf_noun_penalty_prior_start_after,
+        "degf_noun_penalty_novel_extra_delta": args.degf_noun_penalty_novel_extra_delta,
+        "degf_noun_penalty_novel_start_after": args.degf_noun_penalty_novel_start_after,
+        "degf_noun_penalty_novel_gate_start": args.degf_noun_penalty_novel_gate_start,
+        "degf_noun_penalty_novel_gate_temp": args.degf_noun_penalty_novel_gate_temp,
+        "degf_enable_yes_no_logit_bias": args.degf_enable_yes_no_logit_bias,
+        "degf_yes_no_logit_bias": args.degf_yes_no_logit_bias,
+        "degf_yes_no_bias_mode": args.degf_yes_no_bias_mode,
+        "degf_yes_no_object_phrase": object_phrase,
+        "degf_yes_no_clip_threshold": args.degf_yes_no_clip_threshold,
+        "degf_yes_no_clip_scale": args.degf_yes_no_clip_scale,
+        "degf_yes_no_margin_tau": args.degf_yes_no_margin_tau,
+        "degf_yes_no_margin_temp": args.degf_yes_no_margin_temp,
+        "degf_last_yes_no_knockoff_margin": yes_no_knockoff_margin,
+        "degf_last_yes_no_knockoff_claim_risk": yes_no_knockoff_claim_risk,
+        "degf_last_yes_no_knockoff_best_risk": yes_no_knockoff_best_risk,
+        "degf_yes_no_detector_score": yes_no_detector_score,
+        "degf_owlvit_score_threshold": args.degf_owlvit_score_threshold,
+        "degf_owlvit_score_weight": args.degf_owlvit_score_weight,
+        "degf_claim_knockoff_budget_margin": args.degf_claim_knockoff_budget_margin,
+        "degf_claim_knockoff_budget_cost": args.degf_claim_knockoff_budget_cost,
+        "degf_object_deferral_delta": args.degf_object_deferral_delta,
+        "degf_object_deferral_topk": args.degf_object_deferral_topk,
+        "degf_allowed_object_words": self_object_ledger_words or set(),
+        "degf_self_object_ledger_text": self_object_ledger_text,
+        "degf_sd_pipe": sd_feedback_pipe,
+        "degf_raw_image": raw_image,
+    }
+    with torch.inference_mode():
+        with torch.no_grad():
+            probe_output_ids, _ = model.generate(
+                probe_input_ids,
+                images=image.unsqueeze(0).half().cuda(),
+                images_pos=None,
+                images_neg=None,
+                do_sample=False,
+                temperature=args.temperature,
+                top_p=args.top_p,
+                top_k=args.top_k,
+                max_new_tokens=args.degf_claim_probe_max_tokens,
+                output_attentions=False,
+                use_cache=True,
+                use_ritual=False,
+                use_vcd=False,
+                use_m3id=False,
+                use_diffusion=False,
+                degf_alpha_pos=args.degf_alpha_pos,
+                degf_alpha_neg=args.degf_alpha_neg,
+                degf_beta=args.degf_beta,
+            )
+    probe_input_len = probe_input_ids.shape[1]
+    probe_text = tokenizer.batch_decode(
+        probe_output_ids[:, probe_input_len:], skip_special_tokens=True
+    )[0].strip()
+    if probe_text.endswith(probe_stop):
+        probe_text = probe_text[:-len(probe_stop)].strip()
+    diag = dict(getattr(model, "_degf_runtime_context", {}) or {})
+    diag = {
+        key: diag.get(key)
+        for key in [
+            "degf_last_yes_no_object",
+            "degf_last_yes_no_mode",
+            "degf_last_yes_no_clip_risk",
+            "degf_last_yes_no_raw_margin",
+            "degf_last_yes_no_bias",
+            "degf_last_yes_no_threshold",
+            "degf_last_yes_no_ledger_hit",
+            "degf_last_yes_no_knockoff_margin",
+            "degf_last_yes_no_knockoff_claim_risk",
+            "degf_last_yes_no_knockoff_best_risk",
+            "degf_last_yes_no_knockoff_adjusted",
+            "degf_last_yes_no_detector_score",
+            "degf_last_yes_no_detector_support",
+        ]
+    }
+    return parse_yes_no_probe_answer(probe_text), probe_text, question, diag
 
 
 def expand_claim_terms(claims, max_terms_per_claim=5):
@@ -753,7 +1285,17 @@ def parse_args():
     parser.add_argument("--degf_ledger_rewrite_caption", type=str2bool, default=False)
     parser.add_argument("--degf_ledger_rewrite_max_tokens", type=int, default=64)
     parser.add_argument("--degf_claim_verify_caption", type=str2bool, default=False)
+    parser.add_argument("--degf_claim_verify_mode", type=str, default="batch",
+                        choices=["batch", "pope_probe"],
+                        help="Use batch caption verification or independent POPE-style yes/no probes per object claim.")
     parser.add_argument("--degf_claim_verify_coco_only", type=str2bool, default=False)
+    parser.add_argument("--degf_claim_objectness_filter", type=str, default="none",
+                        choices=["none", "prompt", "natural"],
+                        help="Use a generic prompt to extract concrete visible physical object claims before verification.")
+    parser.add_argument("--degf_claim_extract_max_tokens", type=int, default=96)
+    parser.add_argument("--degf_claim_probe_max_tokens", type=int, default=3)
+    parser.add_argument("--degf_claim_probe_question_template", type=str,
+                        default="Is there a {object} in the image? Please answer with yes or no only.")
     parser.add_argument("--degf_claim_verify_max_objects", type=int, default=12)
     parser.add_argument("--degf_claim_verify_max_tokens", type=int, default=96)
     parser.add_argument("--degf_claim_verify_votes", type=int, default=1)
@@ -1000,6 +1542,11 @@ def main():
         )
         or args.degf_clip_evidence_prompt
         or args.degf_claim_rescue_clip_evidence
+        or (
+            str(args.degf_claim_verify_mode).lower() == "pope_probe"
+            and args.degf_enable_yes_no_logit_bias
+            and str(args.degf_yes_no_bias_mode).lower() in YES_NO_EVIDENCE_BIAS_MODES
+        )
         or str(args.degf_risk_metric).lower() == "clip"
         or (
             args.degf_enable_noun_logit_penalty
@@ -1029,7 +1576,15 @@ def main():
             model_path=args.degf_sd_model_path,
             device="cuda" if torch.cuda.is_available() else "cpu",
         )
-    needs_owlvit = args.degf_claim_detector_rescue or args.degf_claim_detector_veto
+    needs_owlvit = (
+        args.degf_claim_detector_rescue
+        or args.degf_claim_detector_veto
+        or (
+            str(args.degf_claim_verify_mode).lower() == "pope_probe"
+            and args.degf_enable_yes_no_logit_bias
+            and str(args.degf_yes_no_bias_mode).lower() in YES_NO_DETECTOR_BIAS_MODES
+        )
+    )
     if needs_owlvit:
         detector_device = "cuda" if torch.cuda.is_available() else "cpu"
         logger.info("[OWL-ViT] loading detector from: %s", args.degf_owlvit_model_path)
@@ -1559,11 +2114,34 @@ def main():
         outputs = outputs.strip()
 
         if args.degf_claim_verify_caption and outputs:
-            generated_claim_candidates = extract_claim_object_words(
-                outputs,
-                coco_only=args.degf_claim_verify_coco_only,
-                max_objects=args.degf_claim_verify_max_objects,
-            )
+            claim_extract_filter = str(args.degf_claim_objectness_filter or "none").lower()
+            if claim_extract_filter in {"prompt", "natural"}:
+                extract_t0 = time.perf_counter()
+                generated_claim_candidates, claim_extract_text = generate_prompt_filtered_claims(
+                    model, tokenizer, image, outputs, args, mode=claim_extract_filter
+                )
+                generation_time_sec += time.perf_counter() - extract_t0
+                fallback_claim_candidates = []
+                if not generated_claim_candidates:
+                    if claim_extract_filter == "natural":
+                        fallback_claim_candidates = []
+                    else:
+                        fallback_claim_candidates = extract_claim_object_words(
+                            outputs,
+                            coco_only=args.degf_claim_verify_coco_only,
+                            max_objects=args.degf_claim_verify_max_objects,
+                        )
+                    generated_claim_candidates = fallback_claim_candidates
+                logger.info(
+                    f"[Claim Extract Prompt] candidates={generated_claim_candidates} "
+                    f"fallback={bool(fallback_claim_candidates)} raw={claim_extract_text}"
+                )
+            else:
+                generated_claim_candidates = extract_claim_object_words(
+                    outputs,
+                    coco_only=args.degf_claim_verify_coco_only,
+                    max_objects=args.degf_claim_verify_max_objects,
+                )
             claim_candidates = list(generated_claim_candidates)
             rescue_source_claims = []
             if args.degf_claim_rescue_clip_evidence and clip_evidence_objects:
@@ -1620,83 +2198,107 @@ def main():
                     args.degf_claim_counterfactual_verify
                     or args.degf_claim_rescue_counterfactual_lift
                 )
-                for vote_idx in range(vote_count):
-                    conv_claim = Conversation(
-                        system="A chat between a curious human and an artificial intelligence assistant. "
-                               "The assistant gives helpful, detailed, and polite answers to the human's questions.",
-                        roles=("USER", "ASSISTANT"),
-                        version="v1",
-                        messages=[],
-                        offset=0,
-                        sep_style=SeparatorStyle.TWO,
-                        sep=" ",
-                        sep2="</s>",
-                    )
-                    claim_context = ""
-                    if args.degf_claim_verify_include_draft:
-                        claim_context = "\nDraft caption: " + outputs
-                    claim_q = (
-                        DEFAULT_IMAGE_TOKEN
-                        + claim_context
-                        + "\nObject claims to verify: "
-                        + ", ".join(claim_candidates)
-                        + "\n"
-                        + claim_templates[vote_idx % len(claim_templates)]
-                    )
-                    conv_claim.append_message(conv_claim.roles[0], claim_q)
-                    conv_claim.append_message(conv_claim.roles[1], None)
-                    claim_prompt = conv_claim.get_prompt()
-                    claim_input_ids = tokenizer_image_token(
-                        claim_prompt, tokenizer, IMAGE_TOKEN_INDEX, return_tensors='pt'
-                    ).unsqueeze(0).cuda()
-                    claim_stop = conv_claim.sep if conv_claim.sep_style != SeparatorStyle.TWO else conv_claim.sep2
-                    model._degf_runtime_context = {}
-                    claim_t0 = time.perf_counter()
-                    with torch.inference_mode():
-                        with torch.no_grad():
-                            claim_output_ids, _ = model.generate(
-                                claim_input_ids,
-                                images=image.unsqueeze(0).half().cuda(),
-                                images_pos=None,
-                                images_neg=None,
-                                do_sample=False,
-                                temperature=args.temperature,
-                                top_p=args.top_p,
-                                top_k=args.top_k,
-                                max_new_tokens=args.degf_claim_verify_max_tokens,
-                                output_attentions=False,
-                                use_cache=True,
-                                use_ritual=False,
-                                use_vcd=False,
-                                use_m3id=False,
-                                use_diffusion=False,
-                                degf_alpha_pos=args.degf_alpha_pos,
-                                degf_alpha_neg=args.degf_alpha_neg,
-                                degf_beta=args.degf_beta,
+                if str(args.degf_claim_verify_mode).lower() == "pope_probe":
+                    probe_diag_rows = []
+                    for word in claim_candidates:
+                        for vote_idx in range(vote_count):
+                            probe_t0 = time.perf_counter()
+                            verdict, probe_text, probe_question, probe_diag = run_pope_style_object_probe(
+                                model,
+                                tokenizer,
+                                image,
+                                raw_image,
+                                word,
+                                args,
+                                degf_clip_bundle=degf_clip_bundle,
+                                owlvit_bundle=owlvit_bundle,
+                                self_object_ledger_words=self_object_ledger_words,
+                                self_object_ledger_text=self_object_ledger_text,
+                                sd_feedback_pipe=sd_feedback_pipe,
                             )
-                    generation_time_sec += time.perf_counter() - claim_t0
-                    claim_input_len = claim_input_ids.shape[1]
-                    vote_text = tokenizer.batch_decode(
-                        claim_output_ids[:, claim_input_len:], skip_special_tokens=True
-                    )[0].strip()
-                    if vote_text.endswith(claim_stop):
-                        vote_text = vote_text[:-len(claim_stop)].strip()
-                    raw_votes.append(vote_text)
-                    vote_verdicts = parse_claim_verification(vote_text, claim_candidates)
-                    for word, verdict in vote_verdicts.items():
-                        if verdict is True:
-                            yes_counts[word] += 1
-                        elif verdict is False:
-                            no_counts[word] += 1
-                    if needs_counterfactual_votes:
+                            generation_time_sec += time.perf_counter() - probe_t0
+                            raw_votes.append(f"{word}: {probe_text}")
+                            if verdict is True:
+                                yes_counts[word] += 1
+                            elif verdict is False:
+                                no_counts[word] += 1
+                            probe_diag_rows.append({
+                                "object": word,
+                                "vote": vote_idx,
+                                "question": probe_question,
+                                "answer": probe_text,
+                                "verdict": verdict,
+                                **probe_diag,
+                            })
+                            if needs_counterfactual_votes:
+                                cf_image = torch.zeros_like(image)
+                                cf_probe_t0 = time.perf_counter()
+                                cf_verdict, cf_probe_text, _, cf_probe_diag = run_pope_style_object_probe(
+                                    model,
+                                    tokenizer,
+                                    cf_image,
+                                    None,
+                                    word,
+                                    args,
+                                    degf_clip_bundle=None,
+                                    owlvit_bundle=None,
+                                    self_object_ledger_words=set(),
+                                    self_object_ledger_text="",
+                                    sd_feedback_pipe=None,
+                                )
+                                generation_time_sec += time.perf_counter() - cf_probe_t0
+                                cf_raw_votes.append(f"{word}: {cf_probe_text}")
+                                if cf_verdict is True:
+                                    cf_yes_counts[word] += 1
+                                elif cf_verdict is False:
+                                    cf_no_counts[word] += 1
+                                probe_diag_rows.append({
+                                    "object": word,
+                                    "vote": vote_idx,
+                                    "counterfactual": True,
+                                    "answer": cf_probe_text,
+                                    "verdict": cf_verdict,
+                                    **cf_probe_diag,
+                                })
+                    logger.info("[Claim POPE Probe] " + json.dumps(probe_diag_rows, ensure_ascii=False, sort_keys=True))
+                else:
+                    for vote_idx in range(vote_count):
+                        conv_claim = Conversation(
+                            system="A chat between a curious human and an artificial intelligence assistant. "
+                                   "The assistant gives helpful, detailed, and polite answers to the human's questions.",
+                            roles=("USER", "ASSISTANT"),
+                            version="v1",
+                            messages=[],
+                            offset=0,
+                            sep_style=SeparatorStyle.TWO,
+                            sep=" ",
+                            sep2="</s>",
+                        )
+                        claim_context = ""
+                        if args.degf_claim_verify_include_draft:
+                            claim_context = "\nDraft caption: " + outputs
+                        claim_q = (
+                            DEFAULT_IMAGE_TOKEN
+                            + claim_context
+                            + "\nObject claims to verify: "
+                            + ", ".join(claim_candidates)
+                            + "\n"
+                            + claim_templates[vote_idx % len(claim_templates)]
+                        )
+                        conv_claim.append_message(conv_claim.roles[0], claim_q)
+                        conv_claim.append_message(conv_claim.roles[1], None)
+                        claim_prompt = conv_claim.get_prompt()
+                        claim_input_ids = tokenizer_image_token(
+                            claim_prompt, tokenizer, IMAGE_TOKEN_INDEX, return_tensors='pt'
+                        ).unsqueeze(0).cuda()
+                        claim_stop = conv_claim.sep if conv_claim.sep_style != SeparatorStyle.TWO else conv_claim.sep2
                         model._degf_runtime_context = {}
-                        cf_image = torch.zeros_like(image)
-                        cf_claim_t0 = time.perf_counter()
+                        claim_t0 = time.perf_counter()
                         with torch.inference_mode():
                             with torch.no_grad():
-                                cf_claim_output_ids, _ = model.generate(
+                                claim_output_ids, _ = model.generate(
                                     claim_input_ids,
-                                    images=cf_image.unsqueeze(0).half().cuda(),
+                                    images=image.unsqueeze(0).half().cuda(),
                                     images_pos=None,
                                     images_neg=None,
                                     do_sample=False,
@@ -1714,19 +2316,59 @@ def main():
                                     degf_alpha_neg=args.degf_alpha_neg,
                                     degf_beta=args.degf_beta,
                                 )
-                        generation_time_sec += time.perf_counter() - cf_claim_t0
-                        cf_vote_text = tokenizer.batch_decode(
-                            cf_claim_output_ids[:, claim_input_len:], skip_special_tokens=True
+                        generation_time_sec += time.perf_counter() - claim_t0
+                        claim_input_len = claim_input_ids.shape[1]
+                        vote_text = tokenizer.batch_decode(
+                            claim_output_ids[:, claim_input_len:], skip_special_tokens=True
                         )[0].strip()
-                        if cf_vote_text.endswith(claim_stop):
-                            cf_vote_text = cf_vote_text[:-len(claim_stop)].strip()
-                        cf_raw_votes.append(cf_vote_text)
-                        cf_vote_verdicts = parse_claim_verification(cf_vote_text, claim_candidates)
-                        for word, verdict in cf_vote_verdicts.items():
+                        if vote_text.endswith(claim_stop):
+                            vote_text = vote_text[:-len(claim_stop)].strip()
+                        raw_votes.append(vote_text)
+                        vote_verdicts = parse_claim_verification(vote_text, claim_candidates)
+                        for word, verdict in vote_verdicts.items():
                             if verdict is True:
-                                cf_yes_counts[word] += 1
+                                yes_counts[word] += 1
                             elif verdict is False:
-                                cf_no_counts[word] += 1
+                                no_counts[word] += 1
+                        if needs_counterfactual_votes:
+                            model._degf_runtime_context = {}
+                            cf_image = torch.zeros_like(image)
+                            cf_claim_t0 = time.perf_counter()
+                            with torch.inference_mode():
+                                with torch.no_grad():
+                                    cf_claim_output_ids, _ = model.generate(
+                                        claim_input_ids,
+                                        images=cf_image.unsqueeze(0).half().cuda(),
+                                        images_pos=None,
+                                        images_neg=None,
+                                        do_sample=False,
+                                        temperature=args.temperature,
+                                        top_p=args.top_p,
+                                        top_k=args.top_k,
+                                        max_new_tokens=args.degf_claim_verify_max_tokens,
+                                        output_attentions=False,
+                                        use_cache=True,
+                                        use_ritual=False,
+                                        use_vcd=False,
+                                        use_m3id=False,
+                                        use_diffusion=False,
+                                        degf_alpha_pos=args.degf_alpha_pos,
+                                        degf_alpha_neg=args.degf_alpha_neg,
+                                        degf_beta=args.degf_beta,
+                                    )
+                            generation_time_sec += time.perf_counter() - cf_claim_t0
+                            cf_vote_text = tokenizer.batch_decode(
+                                cf_claim_output_ids[:, claim_input_len:], skip_special_tokens=True
+                            )[0].strip()
+                            if cf_vote_text.endswith(claim_stop):
+                                cf_vote_text = cf_vote_text[:-len(claim_stop)].strip()
+                            cf_raw_votes.append(cf_vote_text)
+                            cf_vote_verdicts = parse_claim_verification(cf_vote_text, claim_candidates)
+                            for word, verdict in cf_vote_verdicts.items():
+                                if verdict is True:
+                                    cf_yes_counts[word] += 1
+                                elif verdict is False:
+                                    cf_no_counts[word] += 1
                 claim_verify_text = " | ".join(raw_votes)
                 claim_offsets = {}
                 uses_late_claim_rule = (
